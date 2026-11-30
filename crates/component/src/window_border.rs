@@ -196,7 +196,9 @@ impl RenderOnce for WindowBorder {
         let radii = window_corner_radii(window, cx);
         // Lets the compositor treat the rounded corners as transparent.
         window.set_client_corner_radii(radii);
-        let window_size = window.window_bounds().get_bounds().size;
+        // Window-local size (the same space as `mouse_position`). `window_bounds()` is the
+        // screen-space restore rect, which differs from it under `Window::set_zoom`.
+        let window_size = window.viewport_size();
         let is_window_active = window.is_window_active();
         let border_color = cx.theme().window_border;
 
@@ -224,7 +226,7 @@ impl RenderOnce for WindowBorder {
                 if tiling.top && tiling.bottom && tiling.left && tiling.right {
                     return;
                 }
-                let size = window.window_bounds().get_bounds().size;
+                let size = window.viewport_size();
                 let pos = window.mouse_position();
                 let insets = client_frame_insets(platform_inset, &tiling);
 
