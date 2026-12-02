@@ -3,14 +3,19 @@ use crate::{
     ThemeStyled as _, text::Text, tooltip::ComponentTooltip,
 };
 use gpui::{
-    App, Background, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder as _,
-    px,
+    App, Background, ElementId, FocusHandle, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement as _, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
     LayoutDirection, LogicalStyledExt as _, Switch as BaseSwitch, SwitchThumb, SwitchTrack, spring,
 };
-use std::{rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+struct SwitchFocusState {
+    handle: FocusHandle,
+    from_pointer: Rc<Cell<bool>>,
+}
 
 /// A Switch element that can be toggled on or off.
 #[derive(IntoElement)]
@@ -174,11 +179,19 @@ impl RenderOnce for Switch {
             .accessibility_label
             .clone()
             .or_else(|| self.label.as_ref().map(|label| label.get_text(cx)));
-        let focus_handle = window
-            .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
-            .read(cx)
-            .clone();
+        let focus_state = window.use_keyed_state(self.id.clone(), cx, |_, cx| SwitchFocusState {
+            handle: cx.focus_handle(),
+            from_pointer: Rc::new(Cell::new(false)),
+        });
+        let (focus_handle, from_pointer) = {
+            let state = focus_state.read(cx);
+            (state.handle.clone(), state.from_pointer.clone())
+        };
         let is_focused = focus_handle.is_focused(window);
+        if !is_focused {
+            from_pointer.set(false);
+        }
+        let show_focus_ring = is_focused && !from_pointer.get() && self.focus_ring_enabled;
 
         let checked_bg = self
             .color
@@ -204,8 +217,10 @@ impl RenderOnce for Switch {
             _ => px(16.),
         };
         let inset = px(2.);
+        // Use true half-height pill radius so `focus_ring` (`radius + FOCUS_RING_WIDTH`)
+        // stays concentric with the track instead of over-clamping into a jagged seam.
         let radius = if cx.theme().radius >= px(4.) {
-            bg_height
+            bg_height / 2.
         } else {
             cx.theme().radius
         };
@@ -246,6 +261,14 @@ impl RenderOnce for Switch {
                 .tab_stop(self.tab_stop)
                 .tab_index(self.tab_index)
                 .track_focus(&focus_handle)
+                .capture_any_mouse_down({
+                    let from_pointer = from_pointer.clone();
+                    move |event, _, _| {
+                        if event.button == MouseButton::Left {
+                            from_pointer.set(true);
+                        }
+                    }
+                })
                 .h_flex()
                 .gap_2()
                 .items_start()
@@ -285,10 +308,8 @@ impl RenderOnce for Switch {
                                 .disabled(|style| style.bg(disabled_bg))
                         })
                         // The ring hugs the track, not the row, so the label
-                        // stays outside it.
-                        .when(is_focused && self.focus_ring_enabled, |this| {
-                            this.focus_ring_style(window, cx)
-                        })
+                        // stays outside it. Only drawn on keyboard focus, not pointer clicks.
+                        .when(show_focus_ring, |this| this.focus_ring_style(window, cx))
                         .map(|this| self.tooltip.apply(this))
                         .child(
                             // Switch Toggle
@@ -494,6 +515,19 @@ mod tests {
         assert!(
             ring.right() < label.origin.x,
             "the ring hugs the track and leaves the label outside"
+        );
+    }
+
+    #[gpui::test]
+    fn pointer_click_does_not_draw_focus_ring(cx: &mut TestAppContext) {
+        let cx = focus_ring_harness(cx, false, true);
+        let bar = cx.debug_bounds("switch-bar").unwrap();
+        cx.simulate_click(bar.center(), Modifiers::default());
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert!(
+            cx.debug_bounds("focus-ring").is_none(),
+            "a pointer click must not show the keyboard focus ring"
         );
     }
 
